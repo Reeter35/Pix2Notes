@@ -55,6 +55,9 @@ Autres :
 
 - Modèle de vision : **API dans le cloud** (décision de l'utilisateur). L'utilisateur disposera d'un GPU léger, à exploiter éventuellement plus tard.
 - Les photos sont envoyées à un fournisseur externe : acceptable pour des notes de cours personnelles (décision de l'utilisateur).
+- **Accès uniquement local** (réseau domestique), jamais exposé sur Internet (décision de l'utilisateur).
+- **PostgreSQL et Redis intégrés à la chart Helm** (décision de l'utilisateur).
+- **Pas de GitHub Actions** (décision de l'utilisateur) : les contrôles qualité tournent en local.
 
 ## 4. Approches envisagées
 
@@ -79,6 +82,9 @@ Autres :
 | Écran de validation | Option C « fiche annotée » : la fiche finale avec les problèmes surlignés et numérotés, les corrections en marge, et un bouton pour afficher la photo d'origine. Maquettes : https://claude.ai/artifact/JWGduxuZoay43tUWuDzmPT |
 | Architecture | Approche 2 |
 | Entrée | Les photos sont les **pages successives d'un même cours** |
+| Accès | Uniquement sur le réseau local |
+| PostgreSQL / Redis | Intégrés à la chart Helm |
+| CI | Pas de GitHub Actions |
 
 ## 6. Fonctionnement
 
@@ -88,7 +94,8 @@ Autres :
 2. **Import des pages** : glisser-déposer de plusieurs photos. Vignettes dans l'ordre d'import, **réordonnables par glisser-déposer**, suppression possible. L'outil peut *suggérer* un ordre si des numéros de page sont visibles, sans jamais réordonner seul.
 3. **Lancement du traitement** : suivi de l'avancement par page et par étape.
 4. **Validation** (écran « fiche annotée ») : l'utilisateur traite les points dans l'ordre de la fiche : lectures incertaines, mots non lus, faits contredits ou non vérifiés, schémas.
-5. **Export** : téléchargement du `.zip` et du PDF. Possible à tout moment ; les points non traités apparaissent alors marqués dans la fiche.
+5. **Corrections libres** *(choix du concepteur)* : en plus des points signalés, l'utilisateur peut corriger **n'importe quel passage** de la fiche, y compris un passage lu « clair ». La correction est enregistrée à côté de la lecture d'origine (traçabilité), et un fait modifié est revérifié.
+6. **Export** : téléchargement du `.zip` et du PDF. Possible à tout moment ; les points non traités apparaissent alors marqués dans la fiche.
 
 ### 6.2 Traitement (pipeline du worker)
 
@@ -99,6 +106,7 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
    - Redimensionnement : côté le plus long ramené à 1440 px s'il dépasse, ratio conservé. Une image dont le côté le plus long est sous 1080 px est agrandie à 1080 px, avec un avertissement de qualité affiché.
    - L'original est conservé pour les découpes de figures.
 2. **Lecture page par page** (modèle de vision)
+   - **Ordre verrouillé** *(choix du concepteur)* : une fois le traitement lancé, l'ordre des pages ne peut plus changer. On peut seulement **ajouter des pages à la fin**, lues avec le contexte de la dernière page. Pour réordonner, on duplique le cours et on relance (avec un avertissement sur le coût).
    - Les pages sont lues **dans l'ordre**. Chaque appel reçoit en contexte la fin du texte de la page précédente et le titre de la section en cours, pour les phrases coupées et la continuité des sections.
    - Sortie structurée (JSON validé par schéma) : blocs (titre, paragraphe, liste, formule, schéma, image, tableau) avec leur position sur l'image ; pour chaque passage, un niveau de confiance (`clair`, `incertain`, `illisible`) et, si incertain, la lecture proposée.
    - Consigne au modèle : **ne jamais compléter ni deviner**. Ce qui n'est pas lisible est rendu comme `illisible`, sans proposition.
@@ -112,6 +120,7 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
 5. **Vérification des faits**
    - Extraction des affirmations vérifiables sur **le document assemblé**, avec dédoublonnage.
    - Recherche de sources dans le périmètre autorisé : API Wikipedia (français d'abord, anglais ensuite), OpenAlex ou Crossref pour les publications, et recherche web limitée à une **liste blanche de domaines** (gouvernementaux, universitaires, encyclopédies).
+   - *(Choix du concepteur)* La recherche web passe par l'**outil de recherche web de l'API Claude** avec le paramètre `allowed_domains` (pas de clé supplémentaire). Le code **revérifie** que chaque URL retenue appartient à la liste blanche avant de l'enregistrer.
    - Comparaison de l'affirmation avec l'extrait de la source → ✅ confirmé, ⚠️ contredit (avec la valeur trouvée) ou ❔ non vérifié.
    - Les affirmations contenant un passage encore incertain sont vérifiées **après** la validation de ce passage.
 6. **Génération**
@@ -122,7 +131,8 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
 ### 6.3 Règles « ne jamais deviner »
 
 - Une lecture incertaine n'entre dans la fiche finale **que** validée par l'utilisateur. Sinon elle est affichée comme incertaine dans l'export.
-- « Illisible » est un état explicite et définitif, choisi par l'utilisateur ou donné par le modèle sans proposition.
+- États d'un passage : `clair` → (`corrigé`) ; `incertain` → `validé` | `corrigé` | `illisible` ; `non lu` → `complété` | `illisible`.
+- Un passage que le modèle n'a pas pu lire (`non lu`, sans proposition) est **quand même soumis** à l'utilisateur, qui peut le compléter ou confirmer qu'il est illisible *(choix du concepteur)*. « Illisible » est l'état final quand personne ne peut le lire.
 - Un fait contredit garde la valeur des notes tant que l'utilisateur ne la corrige pas. La décision est enregistrée.
 - Un schéma redessiné n'entre dans la fiche qu'après validation. À défaut, c'est l'original qui est utilisé.
 
@@ -146,13 +156,18 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
 - **PostgreSQL** : cours, pages, blocs, passages, figures, faits, sources, décisions de l'utilisateur.
 - **Volume persistant** : images originales, images redimensionnées, découpes, exports.
 - **Accès au modèle** : une interface `VisionModel` / `LanguageModel` avec une seule implémentation en v1 (API Claude). Un modèle local pourra être branché plus tard sans toucher au pipeline.
-- **Helm** : une chart pour `api`, `worker` et `front`, avec PostgreSQL et Redis ; clé d'API dans un Secret ; Ingress en TLS.
+- **Helm** : une chart pour `api`, `worker`, `front`, **PostgreSQL et Redis**. Clé d'API dans un Secret, Ingress en TLS.
+  - *(Choix du concepteur)* PostgreSQL et Redis sont déployés depuis leurs **images officielles**, chacun dans son propre StatefulSet écrit dans la chart (une instance chacun). Les sous-charts Bitnami ne sont plus une option gratuite fiable.
+  - *(Choix du concepteur)* Une sauvegarde quotidienne de la base (`pg_dump`, CronJob) est écrite sur le volume, avec une rétention configurable.
+  - *(Choix du concepteur)* Cible : **k3s à un seul nœud** avec le stockage `local-path` par défaut. L'API et le worker partagent le volume sur ce nœud. Si le cluster passe à plusieurs nœuds, il faudra un stockage objet (MinIO), et l'accès aux fichiers est isolé dans un module pour rendre ce changement simple.
+- **Accès local** *(choix du concepteur)* : pas de connexion utilisateur en v1. L'Ingress n'est joignable que depuis le réseau local, et une NetworkPolicy limite les flux internes. TLS par un certificat d'une autorité interne (émetteur auto-signé de cert-manager). Un **plafond de dépense quotidien** sur l'API (configurable) protège contre un usage accidentel.
+- **Images de conteneur** *(choix du concepteur)* : construites en local et importées directement dans k3s (`k3s ctr images import`) ; le dépôt d'images est configurable dans les valeurs Helm pour passer à un registre plus tard.
 
 ## 8. Qualité et sécurité
 
 - TDD sur chaque module. Les appels aux API externes sont simulés dans les tests unitaires à partir de réponses enregistrées. Un petit jeu de photos de test sert aux tests de bout en bout.
-- CI : lint (ruff/PEP 8, eslint), tests, audit des dépendances (`pip-audit`, `npm audit`), scan des images de conteneur pour les CVE.
-- Mises à jour automatiques des dépendances (Dependabot ou Renovate).
+- Contrôles qualité **en local, sans GitHub Actions** *(choix du concepteur)* : un `Makefile` (`make lint`, `make test`, `make audit`, `make build`) et des hooks `pre-commit` exécutent lint (ruff/PEP 8, eslint), tests, audit des dépendances (`pip-audit`, `npm audit`) et scan des images de conteneur pour les CVE (Trivy).
+- Suivi des CVE : un rapport `make audit` horodaté est conservé dans `docs/securite/`. Les alertes Dependabot de GitHub (service indépendant des Actions) peuvent être activées en complément.
 - TLS sur l'Ingress ; aucune clé dans le code ni dans les images.
 
 ## 9. Laissé au constructeur
