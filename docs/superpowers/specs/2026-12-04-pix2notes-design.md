@@ -28,7 +28,7 @@ L'utilisateur est **une seule personne** (le propriétaire du projet) qui révis
 ### Non-objectifs
 
 - Multi-utilisateurs, partage, édition collaborative.
-- Modèle de vision local (prévu par l'architecture, pas implémenté en v1).
+- Choix automatique du meilleur modèle selon la page : le routage entre modèles est fixé par configuration.
 - Application mobile native. La page d'import est utilisable sur téléphone, mais l'écran de validation est pensé pour un ordinateur.
 - Vérification de chaque phrase : seuls les faits vérifiables sont contrôlés.
 
@@ -53,7 +53,10 @@ Issues de `CLAUDE.md` :
 
 Autres :
 
-- Modèle de vision : **API dans le cloud** (décision de l'utilisateur). L'utilisateur disposera d'un GPU léger, à exploiter éventuellement plus tard.
+- **Indépendance vis-à-vis du fournisseur** (décision de l'utilisateur) : chaque usage d'un modèle (lecture, relecture difficile, schémas, extraction des faits, verdicts) se configure séparément, entre l'API Claude et un **modèle local** (Qwen, DeepSeek…) servi par Ollama, vLLM ou llama.cpp. On doit pouvoir abandonner Claude entièrement par simple configuration.
+- **Coûts limités** (souhait de l'utilisateur). Par défaut : Sonnet 5.5 pour la lecture, Opus 5.5 uniquement pour les pages vraiment difficiles, Haiku 5.5 pour les tâches de texte.
+- L'API Claude se paie à l'usage sur la Console Claude, avec un compte distinct de l'abonnement Claude Pro.
+- Notes **surtout manuscrites**, avec aussi des documents dactylographiés (précision de l'utilisateur).
 - Les photos sont envoyées à un fournisseur externe : acceptable pour des notes de cours personnelles (décision de l'utilisateur).
 - **Accès uniquement local** (réseau domestique), jamais exposé sur Internet (décision de l'utilisateur).
 - **PostgreSQL et Redis intégrés à la chart Helm** (décision de l'utilisateur).
@@ -76,7 +79,10 @@ Autres :
 | Usage | Notes de cours à réviser, pour l'utilisateur seul |
 | Fiabilité | Option B : confiance de lecture **et** vérification des faits clés |
 | Faits contredits | Signalés avec la source, jamais corrigés automatiquement : l'utilisateur tranche |
-| Modèle | API cloud, derrière une interface interchangeable |
+| Modèles | Configurables par usage, Claude ou local. Par défaut : Sonnet 5.5 (lecture, schémas), Opus 5.5 (pages difficiles), Haiku 5.5 (faits, verdicts) |
+| Lecture | Option C, hybride : lecture locale d'abord, modèle de vision seulement pour les pages manuscrites, mixtes ou peu sûres |
+| Recherche de sources | SearXNG auto-hébergé, plus des API spécialisées gratuites. Aucune recherche par Claude |
+| Coûts | À limiter : modèles par défaut économiques, mode « par lots » optionnel, cache du prompt système |
 | Schémas | Option C : Mermaid quand c'est possible, original toujours conservé, validation par l'utilisateur. Repli sur l'original seul quand le schéma n'est pas transposable |
 | Livrable | Archive `.zip` (`fiche.md`, `images/`, `annexes/`) et PDF |
 | Écran de validation | Option C « fiche annotée » : la fiche finale avec les problèmes surlignés et numérotés, les corrections en marge, et un bouton pour afficher la photo d'origine. Maquettes : https://claude.ai/artifact/JWGduxuZoay43tUWuDzmPT |
@@ -105,12 +111,15 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
    - Correction de l'orientation EXIF, prise en charge de JPEG, PNG, WebP et **HEIC** (photos d'iPhone).
    - Redimensionnement : côté le plus long ramené à 1440 px s'il dépasse, ratio conservé. Une image dont le côté le plus long est sous 1080 px est agrandie à 1080 px, avec un avertissement de qualité affiché.
    - L'original est conservé pour les découpes de figures.
-2. **Lecture page par page** (modèle de vision)
+2. **Lecture page par page** (hybride, option C)
+   - **Lecture locale d'abord** : un moteur de reconnaissance de texte local, sur CPU (GPU optionnel), lit chaque page et donne un **score de confiance mesuré par ligne**, ainsi que la mise en page (titres, paragraphes, tableaux, zones d'image).
+   - **Routage par page** *(choix du concepteur)* : si au moins 90 % des lignes ont une confiance ≥ 0,90 (seuils configurables), la page est considérée comme **dactylographiée** et traitée localement. Les lignes sous 0,90 deviennent `incertain`, avec le texte lu comme proposition ; celles sous 0,50 deviennent `illisible`. Sinon (page manuscrite ou mixte), la page est lue par le **modèle de vision**.
+   - Les zones d'image ou de schéma détectées localement suivent l'étape « Figures » dans les deux cas.
    - **Ordre verrouillé** *(choix du concepteur)* : une fois le traitement lancé, l'ordre des pages ne peut plus changer. On peut seulement **ajouter des pages à la fin**, lues avec le contexte de la dernière page. Pour réordonner, on duplique le cours et on relance (avec un avertissement sur le coût).
    - Les pages sont lues **dans l'ordre**. Chaque appel reçoit en contexte la fin du texte de la page précédente et le titre de la section en cours, pour les phrases coupées et la continuité des sections.
    - Sortie structurée (JSON validé par schéma) : blocs (titre, paragraphe, liste, formule, schéma, image, tableau) avec leur position sur l'image ; pour chaque passage, un niveau de confiance (`clair`, `incertain`, `illisible`) et, si incertain, la lecture proposée.
    - Consigne au modèle : **ne jamais compléter ni deviner**. Ce qui n'est pas lisible est rendu comme `illisible`, sans proposition.
-   - Les pages difficiles (beaucoup de passages incertains) sont relues avec le modèle le plus puissant avant d'être soumises à l'utilisateur.
+   - Les pages difficiles (beaucoup de passages incertains) sont relues avec le modèle configuré pour la « relecture difficile » (Opus 5.5 par défaut) avant d'être soumises à l'utilisateur.
 3. **Assemblage du cours**
    - Fusion des pages en un seul document : une phrase ou une liste coupée en bas de page est raccordée au début de la suivante ; la hiérarchie des titres reste continue d'une page à l'autre.
    - Chaque passage garde son origine (page, position) pour pouvoir afficher la photo d'origine.
@@ -119,8 +128,10 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
    - Pour chaque schéma, tentative de conversion en Mermaid. Si le schéma n'est pas transposable (croquis, courbe, dessin), seul l'original est proposé.
 5. **Vérification des faits**
    - Extraction des affirmations vérifiables sur **le document assemblé**, avec dédoublonnage.
-   - Recherche de sources dans le périmètre autorisé : API Wikipedia (français d'abord, anglais ensuite), OpenAlex ou Crossref pour les publications, et recherche web limitée à une **liste blanche de domaines** (gouvernementaux, universitaires, encyclopédies).
-   - *(Choix du concepteur)* La recherche web passe par l'**outil de recherche web de l'API Claude** avec le paramètre `allowed_domains` (pas de clé supplémentaire). Le code **revérifie** que chaque URL retenue appartient à la liste blanche avant de l'enregistrer.
+   - Recherche de sources dans le périmètre autorisé, sans passer par Claude :
+     - API spécialisées gratuites, interrogées en premier : **Wikipedia** (français puis anglais), **Wikidata** (dates, chiffres et noms structurés), **OpenAlex** et **Crossref** (publications), **HAL** (archive ouverte française) ;
+     - puis **SearXNG**, auto-hébergé dans le cluster (décision de l'utilisateur), interrogé avec des filtres `site:` sur la **liste blanche de domaines**.
+   - Le code **revérifie** que chaque URL retenue appartient à la liste blanche avant de l'enregistrer.
    - Comparaison de l'affirmation avec l'extrait de la source → ✅ confirmé, ⚠️ contredit (avec la valeur trouvée) ou ❔ non vérifié.
    - Les affirmations contenant un passage encore incertain sont vérifiées **après** la validation de ce passage.
 6. **Génération**
@@ -145,17 +156,25 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
                                     [api : FastAPI] ──▶ [PostgreSQL]
                                           │                 ▲
                                           ▼                 │
-                                     [Redis / arq] ──▶ [worker Python] ──▶ API Claude, Wikipedia, OpenAlex…
-                                                            │
+                                     [Redis / arq] ──▶ [worker Python + OCR local] ──▶ modèles (Claude ou local)
+                                                            │        │
+                                                            │        └──▶ [SearXNG] · Wikipedia, Wikidata, OpenAlex, Crossref, HAL
                                                      [Volume : images, exports]
 ```
 
 - **api** (Python, FastAPI) : cours, pages, upload, ordre, état du traitement, validations, export.
-- **worker** (Python, arq) : les étapes du pipeline, une tâche par étape et par page, avec reprise.
+- **worker** (Python, arq) : les étapes du pipeline, une tâche par étape et par page, avec reprise. Il embarque le moteur de lecture local.
+- **SearXNG** : métamoteur auto-hébergé, joignable seulement depuis le worker.
 - **front** (React servi par un serveur Node.js) : import, suivi, écran de validation, export. Le serveur Node sert les fichiers du front et relaie `/api` vers FastAPI.
 - **PostgreSQL** : cours, pages, blocs, passages, figures, faits, sources, décisions de l'utilisateur.
 - **Volume persistant** : images originales, images redimensionnées, découpes, exports.
-- **Accès au modèle** : une interface `VisionModel` / `LanguageModel` avec une seule implémentation en v1 (API Claude). Un modèle local pourra être branché plus tard sans toucher au pipeline.
+- **Accès aux modèles** : des interfaces `VisionModel` / `TextModel`, avec **deux implémentations dès la v1** :
+  - l'API Claude (SDK officiel) ;
+  - un client **compatible OpenAI** pour les serveurs locaux (Ollama, vLLM, llama.cpp), avec sortie JSON contrainte par schéma.
+
+  Un **routeur** associe chaque usage (`read`, `read_hard`, `figure`, `facts`, `verdict`) à un fournisseur et un modèle, par configuration. Un modèle local a un coût de 0 dans le suivi de dépense. Le modèle choisi pour la lecture et les schémas doit accepter les images (Qwen-VL par exemple ; DeepSeek ne convient qu'aux tâches de texte).
+- **Mode « par lots »** *(choix du concepteur, optionnel, Claude uniquement)* : la lecture des pages d'un cours passe par l'API de lots, 50 % moins chère, avec un résultat sous 24 h, souvent beaucoup plus vite. On l'active à la création du cours.
+- **Cache du prompt système** pour les appels Claude.
 - **Helm** : une chart pour `api`, `worker`, `front`, **PostgreSQL et Redis**. Clé d'API dans un Secret, Ingress en TLS.
   - *(Choix du concepteur)* PostgreSQL et Redis sont déployés depuis leurs **images officielles**, chacun dans son propre StatefulSet écrit dans la chart (une instance chacun). Les sous-charts Bitnami ne sont plus une option gratuite fiable.
   - *(Choix du concepteur)* Une sauvegarde quotidienne de la base (`pg_dump`, CronJob) est écrite sur le volume, avec une rétention configurable.
@@ -171,6 +190,8 @@ Chaque étape est un module indépendant, testé séparément, dont le résultat
 - TLS sur l'Ingress ; aucune clé dans le code ni dans les images.
 
 ## 9. Laissé au constructeur
+
+- Choix du moteur de lecture local : PaddleOCR (PP-OCR et PP-Structure, licence Apache 2.0, français pris en charge) par défaut *(choix du concepteur)*, à comparer avec docTR sur les pages de test.
 
 - Choix précis des bibliothèques (ORM, migrations, glisser-déposer, rendu Markdown et PDF, conversion Mermaid → SVG), dans le respect des contraintes ci-dessus.
 - Format exact des prompts et des schémas JSON de sortie du modèle.
