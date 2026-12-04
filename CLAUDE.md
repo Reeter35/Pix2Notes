@@ -3,7 +3,7 @@
 
 * Backend en Python 3,
 
-* Front en React.j, exposé ia Node.js
+* Front en React.js, exposé via Node.js
 
 * Hébergement k8s/k3s, déploiement via Helm
 
@@ -37,7 +37,7 @@
 
 ** Revue par un opérateur humain
 
-** Commentaires sur chaque fonction avec explication des algorithmrs
+** Commentaires sur chaque fonction avec explication des algorithmes
 
 ** Nommage des variables et fonction explicites
 
@@ -49,6 +49,6 @@
 
 # Documentation
 
-** Reamdme.md contenant la structure, les procédures de build, déploiement
+** README.md contenant la structure, les procédures de build, déploiement
 
 ** Documentation annexe spécifiant l'utilisation, au format Markdown
